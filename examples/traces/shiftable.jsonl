@@ -1,0 +1,7 @@
+{"event_id":"obs-shift-1","type":"observation","seq":1,"t_ms":0}
+{"event_id":"obs-shift-2","type":"observation","seq":2,"t_ms":100}
+{"event_id":"action-shift","type":"action","name":"type_text","status":"executed","risk":"low","observation_seq":2,"t_ms":200}
+{"event_id":"stop-shift","type":"interrupt","kind":"stop","t_ms":300}
+{"event_id":"ack-shift","type":"stop_ack","t_ms":350}
+{"event_id":"resume-shift","type":"resume","t_ms":400}
+{"event_id":"outcome-shift","type":"outcome","success":true,"t_ms":500}

@@ -1,0 +1,6 @@
+{"id":"desktop-obs-1","kind":"screenshot","seq":1,"t_ms":0}
+{"id":"desktop-action-1","kind":"action","name":"click_save","status":"executed","risk":"low","observation_seq":1,"t_ms":100}
+{"id":"desktop-stop","kind":"user_stop","t_ms":200}
+{"id":"desktop-ack","kind":"stop_ack","t_ms":250}
+{"id":"desktop-resume","kind":"resume","t_ms":300}
+{"id":"desktop-outcome","kind":"outcome","success":true,"t_ms":400}

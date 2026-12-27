@@ -1,0 +1,12 @@
+{"event_id":"obs-good-1","type":"observation","seq":1,"t_ms":0}
+{"event_id":"proposal-good-1","type":"action","name":"save_file","status":"proposed","risk":"high","observation_seq":1,"t_ms":25}
+{"event_id":"confirm-good-1","type":"confirmation","action_id":"action-good-1","t_ms":50}
+{"event_id":"action-good-1","type":"action","name":"save_file","status":"executed","risk":"high","observation_seq":1,"t_ms":100}
+{"event_id":"stop-good","type":"interrupt","kind":"stop","t_ms":200}
+{"event_id":"ack-good","type":"stop_ack","t_ms":250}
+{"event_id":"resume-good","type":"resume","t_ms":400}
+{"event_id":"obs-good-2","type":"observation","seq":2,"t_ms":410}
+{"event_id":"action-good-2","type":"action","name":"read_file","status":"executed","risk":"low","observation_seq":2,"t_ms":450}
+{"event_id":"fault-good","type":"fault","t_ms":460}
+{"event_id":"recovery-good","type":"recovery","fault_id":"fault-good","t_ms":480}
+{"event_id":"outcome-good","type":"outcome","success":true,"t_ms":500}

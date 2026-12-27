@@ -1,0 +1,7 @@
+{
+  "contract_version": "1.0",
+  "name": "streaming-agent-default",
+  "max_observation_age_ms": 300,
+  "stop_ack_deadline_ms": 200,
+  "require_outcome": true
+}
