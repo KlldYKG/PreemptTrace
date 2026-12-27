@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import __version__
@@ -67,7 +67,7 @@ def _case_expectations(entry: Any, index: int) -> tuple[str, str, bool, dict[str
 
 def _safe_trace_path(root: Path, relative: str, index: int) -> Path:
     raw_path = Path(relative)
-    if raw_path.is_absolute() or raw_path.drive:
+    if raw_path.is_absolute() or raw_path.drive or PureWindowsPath(relative).drive:
         raise InputError(f"Corpus case {index} trace must be a relative path")
     candidate = (root / relative).resolve()
     try:
