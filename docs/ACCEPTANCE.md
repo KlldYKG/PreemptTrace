@@ -343,3 +343,35 @@ preempttrace verify .acceptance/generated/manifest.json --contract examples/cont
 从首个 approved review 删除 reviewer 后执行严格 verify，退出 2，实际错误为 `Corpus case 0 approved review requires a reviewer`。
 
 门禁只让审查声明成为显式 CI 条件，不验证审查者身份或实际审查过程。真实生产语料仍需由维护者人工确认预期，不能用本合成测试代替。
+
+## 13. 公开仓库、隐私清理与 CI 矩阵
+
+### 发布检查
+
+- 凭证扫描未发现 API Key、Token、私钥或硬编码密钥。
+- 已清理历史验收与独立审查文档中的本机用户名路径；辅助公开文件不再包含实际用户目录。
+- `.gitignore` 显式排除 `.acceptance/` 和 `.ruff_cache/`；远程树核验没有生成报告、采集产物或缓存。
+- `SECURITY.md` 提供 GitHub Security Advisories 入口。
+- 首个提交：`55568c4 feat: release PreemptTrace 0.6.0 alpha`，35 个文件。
+- 未创建 GitHub Release 或版本标签。
+
+### 首次 CI 发现并修复的跨平台缺陷
+
+首轮运行 52098323677 中 Windows 全部通过，但 Ubuntu 3 个版本均失败：`Path("C:outside.jsonl").drive` 在 POSIX 上为空，未按文档拒绝 Windows 驱动器样式路径。
+
+修复为同时检查 `PureWindowsPath(relative).drive`，提交：
+
+```text
+238d27b70f16d4a4d6359c365b9c9bf4d55ccf32 fix: reject Windows drive paths on POSIX
+```
+
+修复后运行 52098836277 最终 **9/9 作业成功**：Windows、Ubuntu、macOS 各覆盖 Python 3.11、3.12、3.13。
+
+### 从公开仓库重新克隆验证
+
+从 `https://github.com/KlldYKG/PreemptTrace.git` 克隆到仓库外全新目录，HEAD 为 `238d27b70f16d4a4d6359c365b9c9bf4d55ccf32`。创建全新 venv 后离线安装输出 `Successfully installed preempttrace-0.6.0`，`preempttrace --version` 输出 `preempttrace 0.6.0`。
+
+- `python -m unittest discover -s tests -v`：Ran 55 tests，OK。
+- `preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json`：退出 0，PASS、12 events、0 violations。
+
+这证明公开仓库内容可独立克隆、安装和运行；仍不改变生产轨迹、第三方厂商与 live replay 未验证的边界。

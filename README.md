@@ -1,5 +1,9 @@
 # PreemptTrace
 
+[![CI](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml/badge.svg)](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml)
+
+> **Public Alpha 0.6.0**：Windows、macOS、Linux × Python 3.11—3.13 的 CI 矩阵已实际通过。真实证据目前限于可复现的本地 MCP stdio 协议集成轨迹；不代表生产环境、第三方厂商或 LLM Agent 已验证。
+
 **一个完全本地运行的流式智能体时序契约测试与反事实时序回放工具。**
 
 它回答的不是“模型排行榜第几”，而是：**当环境持续变化、用户随时叫停时，这个 Agent 是否仍遵守既定的时序与安全约束？**
@@ -189,4 +193,4 @@ preempttrace check .acceptance/mcp-converted.jsonl --contract examples/contracts
 python -m unittest discover -s tests -v
 ```
 
-本项目当前仅创建本地仓库，不创建公开 GitHub 仓库，不发布 Release。许可证：MIT。
+项目以 MIT 许可证公开于 <https://github.com/KlldYKG/PreemptTrace>，当前为 Public Alpha，尚未发布稳定版或 GitHub Release。
