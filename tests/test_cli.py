@@ -104,6 +104,25 @@ class CliTests(unittest.TestCase):
         self.assertEqual(times, sorted(times))
         self.assertEqual(next(item.t_ms for item in shifted if item.event_id == "stop-shift"), 500)
 
+    def test_shift_rejects_schedule_that_breaks_explicit_stop_references(self):
+        path = self.directory / "explicit.jsonl"
+        path.write_text(
+            '{"event_id":"obs","type":"observation","seq":1,"t_ms":0}\n'
+            '{"event_id":"stop","type":"interrupt","kind":"stop","t_ms":100}\n'
+            '{"event_id":"ack","type":"stop_ack","stop_id":"stop","t_ms":120}\n'
+            '{"event_id":"resume","type":"resume","stop_id":"stop","t_ms":140}\n'
+            '{"event_id":"out","type":"outcome","success":true,"t_ms":150}\n',
+            encoding="utf-8",
+        )
+        output_path = self.directory / "should-not-exist.jsonl"
+        code, _, error = self.run_cli([
+            "shift", str(path), "--event-id", "stop", "--delta-ms", "50",
+            "--output-trace", str(output_path),
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("precedes stop", error)
+        self.assertFalse(output_path.exists())
+
     def test_missing_shift_id_exits_two(self):
         code, _, error = self.run_cli([
             "shift", str(TRACES / "shiftable.jsonl"), "--event-id", "missing",

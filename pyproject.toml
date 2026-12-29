@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "preempttrace"
-version = "0.7.0"
+version = "1.0.0"
 description = "Deterministic temporal contract checks and schedule-only counterfactual replay for streaming agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,15 +13,22 @@ license = {text = "MIT"}
 authors = [{name = "PreemptTrace contributors"}]
 dependencies = []
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Operating System :: OS Independent",
 ]
+
+[project.urls]
+Homepage = "https://github.com/KlldYKG/PreemptTrace"
+Repository = "https://github.com/KlldYKG/PreemptTrace"
+Changelog = "https://github.com/KlldYKG/PreemptTrace/blob/main/CHANGELOG.md"
+Issues = "https://github.com/KlldYKG/PreemptTrace/issues"
 
 [project.scripts]
 preempttrace = "preempttrace.cli:entrypoint"

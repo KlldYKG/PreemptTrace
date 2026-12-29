@@ -127,6 +127,26 @@ class CorpusTests(unittest.TestCase):
                 with self.assertRaisesRegex(InputError, "relative path"):
                     verify_manifest(self.manifest_path, self.contract)
 
+    def test_manifest_contract_is_bound_to_supplied_contract(self):
+        manifest = self.manifest()
+        manifest["contract"]["max_observation_age_ms"] = 999
+        self.save_manifest(manifest)
+        with self.assertRaisesRegex(InputError, "does not match"):
+            verify_manifest(self.manifest_path, self.contract)
+        code, _, error = self.run_cli(self.arguments())
+        self.assertEqual(code, 2)
+        self.assertIn("does not match", error)
+
+    def test_manifest_requires_contract_object(self):
+        manifest = self.manifest()
+        del manifest["contract"]
+        self.save_manifest(manifest)
+        with self.assertRaisesRegex(InputError, "requires a contract object"):
+            verify_manifest(self.manifest_path, self.contract)
+        code, _, error = self.run_cli(self.arguments())
+        self.assertEqual(code, 2)
+        self.assertIn("requires a contract object", error)
+
     def test_manifest_requires_complete_rule_counts(self):
         manifest = self.manifest()
         del manifest["cases"][0]["expected_violation_counts"]["STALE_OBSERVATION"]

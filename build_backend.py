@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 NAME = "preempttrace"
-VERSION = "0.7.0"
+VERSION = "1.0.0"
 DIST_INFO = f"{NAME}-{VERSION}.dist-info"
 WHEEL_NAME = f"{NAME}-{VERSION}-py3-none-any.whl"
 
@@ -28,6 +28,9 @@ def _metadata() -> bytes:
         "Summary: Deterministic temporal contract checks and schedule-only replay for streaming agents\n"
         "Requires-Python: >=3.11\n"
         "License: MIT\n"
+        "Project-URL: Homepage, https://github.com/KlldYKG/PreemptTrace\n"
+        "Project-URL: Repository, https://github.com/KlldYKG/PreemptTrace\n"
+        "Project-URL: Changelog, https://github.com/KlldYKG/PreemptTrace/blob/main/CHANGELOG.md\n"
         "Description-Content-Type: text/markdown\n"
         "\n"
         + readme
@@ -49,6 +52,7 @@ def _dist_info_files() -> dict[str, bytes]:
             b"preempttrace = preempttrace.cli:entrypoint\n"
         ),
         f"{DIST_INFO}/top_level.txt": b"preempttrace\n",
+        f"{DIST_INFO}/LICENSE": (ROOT / "LICENSE").read_bytes(),
     }
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from .models import Event, InputError, canonical_trace_text
+from .models import Event, InputError, canonical_trace_text, validate_events
 
 
 def shift_stop(events: list[Event], event_id: str, delta_ms: int) -> list[Event]:
@@ -38,7 +38,9 @@ def shift_stop(events: list[Event], event_id: str, delta_ms: int) -> list[Event]
     # Moving a stop across another event is the point of a counterfactual
     # shift. Stable sorting keeps the emitted JSONL valid and deterministic.
     shifted.sort(key=lambda event: event.t_ms)
-    return shifted
+    # A shifted schedule must still be a valid trace: explicit stop_ack/resume
+    # references and metadata ordering cannot silently become inconsistent.
+    return validate_events(shifted)
 
 
 def write_trace(events: list[Event], path: str | Path) -> None:

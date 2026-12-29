@@ -79,6 +79,14 @@ def _safe_trace_path(root: Path, relative: str, index: int) -> Path:
 
 def verify_manifest(path: str | Path, contract: Contract, require_reviewed: bool = False) -> dict[str, Any]:
     manifest, manifest_sha256 = _load_manifest(path)
+    manifest_contract = manifest.get("contract")
+    if not isinstance(manifest_contract, dict):
+        raise InputError("Corpus manifest requires a contract object matching --contract")
+    if manifest_contract != contract.to_dict():
+        raise InputError(
+            "Corpus manifest contract does not match the supplied contract; "
+            "regenerate and re-review expectations for the new contract"
+        )
     root = Path(path).parent.resolve()
     case_results: list[dict[str, Any]] = []
     for index, entry in enumerate(manifest["cases"]):

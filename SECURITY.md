@@ -17,4 +17,4 @@
 请通过项目的 GitHub Security Advisories 页面提交安全问题：
 https://github.com/KlldYKG/PreemptTrace/security/advisories
 
-不要在公开 Issue 中粘贴密钥、真实用户轨迹、聊天、屏幕或其他敏感数据。当前仅维护 0.6.x Alpha 系列，安全响应时限尚未承诺；报告时应说明受影响版本、复现条件和潜在影响。
+不要在公开 Issue 中粘贴密钥、真实用户轨迹、聊天、屏幕或其他敏感数据。1.0 支持 1.0.x 系列并接收安全问题报告；早期 0.x Alpha 已不再维护。安全响应时限尚未承诺；报告时应说明受影响版本、复现条件和潜在影响。

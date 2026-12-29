@@ -1,6 +1,6 @@
 # MVP 验收记录
 
-验收日期：2026-12-27（第 14 节补充于 2026-12-29）。所有命令均在仓库根目录实际执行，使用合成或脱敏数据；未调用模型或执行真实动作。第 1—7 节记录 0.1.0 MVP，第 8 节记录 0.2.0，第 9 节记录 0.3.0，第 10 节记录 0.4.0，第 11 节记录 0.5.0，第 12 节记录 0.6.0，第 13 节记录公开发布与 CI，第 14 节记录 0.7.0。
+验收日期：2026-12-27（第 14—15 节补充于 2026-12-29）。所有命令均在仓库根目录实际执行，使用合成或脱敏数据；未调用模型或执行真实动作。第 1—7 节记录 0.1.0 MVP，第 8 节记录 0.2.0，第 9 节记录 0.3.0，第 10 节记录 0.4.0，第 11 节记录 0.5.0，第 12 节记录 0.6.0，第 13 节记录公开发布与 CI，第 14 节记录 0.7.0，第 15 节记录 1.0.0。
 
 ## 环境
 
@@ -423,3 +423,101 @@ convert 退出 0，输出 `Converted 5 events ... [kept=5, skipped=7, rejected=0
 - decision: line=1、method=sampling/createMessage、reason=unsupported_request。
 
 没有生成核心轨迹文件。这证明新模式不是“跳过一切”：已知协议生命周期才跳过，未知方法仍严格失败并可审计。
+
+## 15. 1.0.0 稳定版验收
+
+### 安装、帮助与自动化回归
+
+实际执行 `PIP_NO_INDEX=1 python -m pip install -e .`，退出 0，从 0.7.0 更新为 `preempttrace-1.0.0`；`preempttrace --version` 输出 `preempttrace 1.0.0`。`preempttrace --help` 列出 check、shift、probe、diff、generate、convert、verify 七个子命令。
+
+| 实际命令 | 退出码 | 结果 |
+|---|---:|---|
+| `python -m unittest discover -s tests -v` | 0 | Ran 72 tests，OK |
+| `python -m ruff check src tests build_backend.py` | 0 | All checks passed |
+
+新增测试覆盖：probe 通过/失败网格与连续区间、首个失败偏移、JSON/text 确定性、非法网格与目标、平移破坏显式引用时拒绝；shift 拒绝写出结构无效轨迹；verify 拒绝缺失/不匹配契约。
+
+### probe 边界扫描
+
+失败网格：
+
+```bash
+preempttrace probe examples/traces/shiftable.jsonl --contract examples/contracts/default.json --event-id stop-shift --min-delta-ms -300 --max-delta-ms 0 --step-ms 50
+```
+
+退出 1。实际输出：`7 samples`、`3 passing, 4 failing`、`First failing: delta -300 ms (stop at 0 ms)`；区间为：
+
+- `-300..-200 ms`：FAIL，新增 `ACTION_AFTER_STOP`、`STOP_ACK_LATE`；
+- `-150 ms`：FAIL，新增 `ACTION_AFTER_STOP`；
+- `-100..0 ms`：PASS。
+
+首个采样点 `delta_ms=-300, stop_t_ms=0` 的计数为 `ACTION_AFTER_STOP=1`、`STOP_ACK_LATE=1`，其余为 0；`new_violations` 同时包含两条规则。
+
+通过网格 `--min-delta-ms 0 --max-delta-ms 50 --step-ms 50` 退出 0：`2 passing, 0 failing`、`First failing: none`。
+
+负时间网格 `--min-delta-ms -400` 退出 2，错误为 `Probe range would produce negative t_ms -100; raise min_delta_ms`。
+
+JSON 输出两次运行的 SHA-256 均为：
+
+```text
+dac389be2a8ae6855da5e17c5431f115743e30209d47b6f09b3bf26d6b1c2ea3
+```
+
+`cmp -s` 退出 0；JSON 中 `grid.sample_count=7`、`summary.failing_sample_count=4`、`summary.first_failing_delta_ms=-300`，边界采样 `delta=-100` 的 `passed=true`。
+
+### shift 结构校验
+
+对带显式 `stop_ack.stop_id` 与 `resume.stop_id` 的轨迹把 stop 后移 50 ms（使 stop 晚于既有 ack/resume）：
+
+```bash
+preempttrace shift .acceptance/explicit-stop.jsonl --event-id stop --delta-ms 50 --output-trace .acceptance/should-not-exist.jsonl
+```
+
+退出 2，错误为 `Stop acknowledgement 'ack' precedes stop 'stop'`；输出文件未创建。正常 `shiftable.jsonl` 提前 150 ms 仍退出 0，随后 check 退出 1 且只报告 `ACTION_AFTER_STOP`（事件 `action-shift`）。
+
+### 语料与契约强绑定
+
+执行 README 的 generate/verify：
+
+- generate 退出 0；verify 退出 0，`case_count=32`、`failed_case_count=0`、期望/实际违规均为 23、`unreviewed_case_count=32`。
+- 将 manifest 中 `contract.max_observation_age_ms` 改为 301 后 verify 退出 2：`Corpus manifest contract does not match the supplied contract; regenerate and re-review expectations for the new contract`。
+- 删除 manifest 的 `contract` 后 verify 退出 2：`Corpus manifest requires a contract object matching --contract`。
+
+使用工作区外 `review-input/run-01` 的人工确认语料复验：
+
+```bash
+preempttrace verify review-input/run-01/manifest-reviewed.json --contract review-input/run-01/contract.json --require-reviewed --format json --output review-input/run-01/reviewed-verification-v1.json
+```
+
+退出 0，`tool.version=1.0.0`，`case_count=1`、`failed_case_count=0`、`unreviewed_case_count=0`、期望/实际违规均为 0。改用 `examples/contracts/default.json` 后退出 2，证明契约不匹配不能被静默忽略。该语料仍只是本地 MCP 协议集成轨迹，不是生产证据。
+
+### 适配器、SARIF 与既有功能回归
+
+- Desktop 最小样例：convert 退出 0，check 退出 0。
+- MCP 最小样例：convert 退出 0，check 退出 0。
+- 完整 MCP 会话样例：convert 退出 0，审计计数 `records=12, kept=5, skipped=7, rejected=0`；check 退出 0。
+- bad 轨迹的 SARIF：check 退出 1，SARIF 2.1.0 含 6 条规则、4 条结果。
+
+### wheel 构建与干净环境安装
+
+执行：
+
+```bash
+python -m pip wheel . --no-deps --wheel-dir .acceptance/wheels
+```
+
+退出 0，生成 `preempttrace-1.0.0-py3-none-any.whl`（34354 字节），SHA-256：
+
+```text
+f3db0be3b3b31ea721042ba1792e5a577b369dc56807157a9c45d9af6c406dbc
+```
+
+wheel 包含全部 11 个 Python 模块、LICENSE、METADATA、WHEEL、entry_points、top_level 与 RECORD。新建全新虚拟环境后，使用 `pip install --no-index` 安装该 wheel，输出 `Successfully installed preempttrace-1.0.0`；随后在该环境执行：
+
+- `preempttrace --version`：`preempttrace 1.0.0`；
+- `python -m unittest discover -s tests`：Ran 72 tests，OK；
+- `preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json`：退出 0，PASS。
+
+### 1.0 证据边界与托管 CI
+
+本轮未新增生产轨迹、第三方厂商日志或 LLM Agent 轨迹；1.0 只冻结接口、格式与判定语义，不扩大真实效果证明。托管 CI 将覆盖 Windows、Ubuntu、macOS × Python 3.11—3.14，实际结果在推送后补记。

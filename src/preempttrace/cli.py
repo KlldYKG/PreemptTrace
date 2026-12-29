@@ -14,6 +14,7 @@ from .adapters import (
 from .corpus import render_verification_json, render_verification_text, verify_manifest
 from .generator import generate_cases, write_generated_suite
 from .models import InputError, load_contract, load_trace
+from .probe import probe_stop, render_probe_json, render_probe_text
 from .replay import shift_stop, write_trace
 from .report import (
     build_report,
@@ -46,6 +47,18 @@ def build_parser() -> argparse.ArgumentParser:
     shift.add_argument("--event-id", required=True, metavar="STOP_ID")
     shift.add_argument("--delta-ms", required=True, type=int, metavar="N")
     shift.add_argument("--output-trace", required=True, metavar="PATH")
+
+    probe = subparsers.add_parser(
+        "probe", help="sweep one recorded stop across a bounded timing grid"
+    )
+    probe.add_argument("trace", metavar="TRACE")
+    probe.add_argument("--contract", required=True, metavar="CONTRACT")
+    probe.add_argument("--event-id", required=True, metavar="STOP_ID")
+    probe.add_argument("--min-delta-ms", required=True, type=int, metavar="N")
+    probe.add_argument("--max-delta-ms", required=True, type=int, metavar="N")
+    probe.add_argument("--step-ms", required=True, type=int, metavar="N")
+    probe.add_argument("--format", choices=("text", "json"), default="text")
+    probe.add_argument("--output", metavar="PATH", help="also write the probe report to PATH")
 
     diff = subparsers.add_parser("diff", help="block only violations newly introduced versus a baseline")
     diff.add_argument("baseline_report", metavar="BASELINE_REPORT")
@@ -124,6 +137,23 @@ def main(argv: list[str] | None = None) -> int:
                 "Schedule-only replay: no model or real action was executed.\n"
             )
             return 0
+
+        if args.command == "probe":
+            events = load_trace(args.trace)
+            contract = load_contract(args.contract)
+            result = probe_stop(
+                events,
+                contract,
+                args.event_id,
+                args.min_delta_ms,
+                args.max_delta_ms,
+                args.step_ms,
+            )
+            output = render_probe_json(result) if args.format == "json" else render_probe_text(result)
+            if args.output:
+                write_output(output, args.output)
+            sys.stdout.write(output)
+            return 0 if result["passed"] else 1
 
         if args.command == "diff":
             baseline = load_report(args.baseline_report)

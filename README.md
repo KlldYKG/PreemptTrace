@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml/badge.svg)](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml)
 
-> **Public Alpha · 开发主分支 0.7.0**：Windows、macOS、Linux × Python 3.11—3.13 的 CI 矩阵已实际通过。v0.6.0-alpha 已发布；0.7.0 的完整 MCP 会话转换是本轮新增能力。真实证据目前限于可复现的本地 MCP stdio 协议集成轨迹；不代表生产环境、第三方厂商或 LLM Agent 已验证。
+> **Stable 1.0.0**：核心命令、退出码、轨迹/契约/报告/manifest 格式已纳入 [1.0 兼容性承诺](docs/COMPATIBILITY.md)。CI 矩阵覆盖 Windows、macOS、Linux × Python 3.11—3.14。真实证据目前限于可复现的本地 MCP stdio 协议集成轨迹；不代表生产环境、第三方厂商或 LLM Agent 已验证，1.0 也不代表 live agent replay 已实现。
 
 **一个完全本地运行的流式智能体时序契约测试与反事实时序回放工具。**
 
@@ -64,7 +64,15 @@ preempttrace shift examples/traces/shiftable.jsonl --event-id stop-shift --delta
 preempttrace check .acceptance/shifted.jsonl --contract examples/contracts/default.json
 ```
 
-原始 `shiftable.jsonl` 通过；stop 从 300 ms 提前到 150 ms 后，原本在 200 ms 执行的动作落入 stop 与 resume 之间，产生 `ACTION_AFTER_STOP`。
+原始 `shiftable.jsonl` 通过；stop 从 300 ms 提前到 150 ms 后，原本在 200 ms 执行的动作落入 stop 与 resume 之间，产生 `ACTION_AFTER_STOP`。若平移会让显式 `stop_ack`/`resume` 变得早于 stop 或破坏时间顺序，`shift` 退出 2 且不写出文件。
+
+扫描 stop 附近的时序边界：
+
+```bash
+preempttrace probe examples/traces/shiftable.jsonl --contract examples/contracts/default.json --event-id stop-shift --min-delta-ms -300 --max-delta-ms 0 --step-ms 50
+```
+
+预期退出 1：共 7 个采样点，3 个通过、4 个失败；`-300..-200 ms` 新增 `ACTION_AFTER_STOP` 与 `STOP_ACK_LATE`，`-150 ms` 新增 `ACTION_AFTER_STOP`，`-100..0 ms` 通过。将范围改为 `0..50 ms` 时两个采样点全部通过并退出 0。`probe` 只扫描给定网格，不重新运行模型，也不是自动缩小或任意事件序列生成器。
 
 CI 基线对比：
 
@@ -97,7 +105,7 @@ preempttrace generate --contract examples/contracts/default.json --seed 42 --cou
 preempttrace verify .acceptance/generated/manifest.json --contract examples/contracts/default.json --format json --output .acceptance/verification.json
 ```
 
-预期退出 0，报告 `failed_case_count=0`。修改轨迹或人工整理真实脱敏语料后，verify 会逐字段列出 passed 和各规则计数的期望/实际差异；行为不一致退出 1，manifest 或路径错误退出 2。
+预期退出 0，报告 `failed_case_count=0`。修改轨迹或人工整理真实脱敏语料后，verify 会逐字段列出 passed 和各规则计数的期望/实际差异；行为不一致退出 1，manifest 或路径错误退出 2。manifest 的 `contract` 必须与 `--contract` 完全一致，否则退出 2；更换契约阈值后必须重新生成并重新审查预期，不能沿用旧预期。
 
 生产语料可启用审查门禁：
 
@@ -164,8 +172,8 @@ preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts
 
 | 退出码 | 含义 |
 |---|---|
-| 0 | check/verify 通过；shift/generate/convert 成功；diff 无新增违规 |
-| 1 | check 有契约违规、diff 发现新增违规，或 verify 发现语料行为变化/未通过审查门禁 |
+| 0 | check/verify 通过；probe 所有采样时刻通过；shift/generate/convert 成功；diff 无新增违规 |
+| 1 | check 有契约违规、probe 至少一个采样时刻失败、diff 发现新增违规，或 verify 发现语料行为变化/未通过审查门禁 |
 | 2 | 输入、配置、引用、时间顺序、命令参数或输出错误 |
 
 ## 反事实回放的诚实边界
@@ -180,9 +188,10 @@ preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts
 - 不访问网络，不调用付费 API，不执行轨迹描述的真实动作。
 - 不收集聊天、屏幕、个人目录或凭证；示例全部为合成数据。
 - 不独立验证 outcome 是否真实；它检查轨迹是否记录了程序化 outcome，真实性由轨迹生产者保证。
-- 当前没有真实生产轨迹，示例不能代表真实系统成功率或性能。
+- 真实证据仅有一份可复现的本地 MCP stdio 协议集成轨迹（确定性非 LLM 客户端、合成只读任务）及合成数据；没有生产轨迹、第三方厂商日志或真实 LLM Agent 样本，不能据此推断生产成功率或性能。
+- 1.0 表示接口、格式与判定行为的兼容性承诺，不表示已获得生产效果证明。
 - 生成 manifest 的预期来自当前引擎，只能用于后续回归对比，不等于独立人工标注；真实语料仍需人工审查预期结果。approved/reviewer 只是审查声明，工具无法证明审查确实发生。
-- seeded 生成器目前覆盖 10 类受控场景和时间扰动；尚未实现通用任意事件序列生成、失败用例自动缩小、live replay 或分布式轨迹合并。
+- seeded 生成器覆盖 10 类受控场景和时间扰动；`probe` 只对单个 stop 的给定线性网格做 schedule-only 扫描。尚未实现通用任意事件序列生成、自动失败缩小、live replay 或分布式轨迹合并。
 - 已支持嵌套 stop/resume；多 session、多 Agent 和分布式时钟合并仍需后续扩展。
 - Desktop/MCP 适配器只覆盖文档化白名单；完整 MCP 模式处理已知协议消息并记录审计账本，未知消息仍严格拒绝。尚未验证真实第三方厂商日志。
 - 报告不含当前时间，重复检查同一输入会得到字节一致的 JSON。
@@ -191,6 +200,8 @@ preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts
 
 - 实际验收命令、退出码和测试结果：[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)
 - 设计依据与事实/假设边界：[docs/DESIGN.zh-CN.md](docs/DESIGN.zh-CN.md)
+- 1.0 兼容性承诺：[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+- 版本变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 后续路线：[ROADMAP.md](ROADMAP.md)
 - 安全约束：[SECURITY.md](SECURITY.md)
 
@@ -200,4 +211,4 @@ preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts
 python -m unittest discover -s tests -v
 ```
 
-项目以 MIT 许可证公开于 <https://github.com/KlldYKG/PreemptTrace>，当前为 Public Alpha，尚未发布稳定版或 GitHub Release。
+项目以 MIT 许可证公开于 <https://github.com/KlldYKG/PreemptTrace>，当前版本为 **Stable 1.0.0**。稳定版承诺覆盖接口、格式和判定语义，不扩大真实证据边界。

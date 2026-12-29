@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -10,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,14 +24,16 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Good trace smoke test
-        run: python -m preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json
+        run: |
+          python -m preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json
+          python -m preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json --format sarif --output .acceptance/good.sarif
+          python -m preempttrace probe examples/traces/shiftable.jsonl --contract examples/contracts/default.json --event-id stop-shift --min-delta-ms 0 --max-delta-ms 50 --step-ms 50
       - name: Generated suite smoke test
         run: |
           python -m preempttrace generate --contract examples/contracts/default.json --seed 42 --count 32 --output-dir .acceptance/generated
           python -m preempttrace verify .acceptance/generated/manifest.json --contract examples/contracts/default.json
-      - name: SARIF and adapter smoke tests
+      - name: Adapter smoke tests
         run: |
-          python -m preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json --format sarif --output .acceptance/good.sarif
           python -m preempttrace convert examples/adapters/desktop-minimal.jsonl --adapter desktop --output-trace .acceptance/desktop-converted.jsonl
           python -m preempttrace check .acceptance/desktop-converted.jsonl --contract examples/contracts/default.json
           python -m preempttrace convert examples/adapters/mcp-minimal.jsonl --adapter mcp --output-trace .acceptance/mcp-converted.jsonl

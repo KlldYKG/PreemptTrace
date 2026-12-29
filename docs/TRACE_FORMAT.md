@@ -47,7 +47,7 @@
 
 `preempttrace generate` 使用 seed 生成十类场景及时间扰动，manifest 记录契约、场景、通过状态和引擎实际计算的违规计数。相同版本、契约和 seed 可复现；它不是通用随机事件序列生成器，也尚未实现失败用例自动缩小。
 
-`preempttrace verify MANIFEST --contract CONTRACT` 将每个 JSONL 重新加载并检查，逐项比较 `passed` 和六类规则的 `expected_violation_counts`。任何差异都会进入 mismatches 并使命令退出 1；全部一致退出 0。manifest 必须是 schema_version=1.0，cases 非空且每条包含完整规则计数。trace 只能是相对 manifest 目录的安全路径；绝对路径、驱动器路径、符号链接或 `..` 导致的目录逃逸均退出 2。生成器的预期来自当前引擎，真实语料应由人工审查后再长期保存。
+`preempttrace verify MANIFEST --contract CONTRACT` 将每个 JSONL 重新加载并检查，逐项比较 `passed` 和六类规则的 `expected_violation_counts`。任何差异都会进入 mismatches 并使命令退出 1；全部一致退出 0。manifest 必须是 schema_version=1.0，cases 非空且每条包含完整规则计数。manifest 必须包含 `contract` 对象且与传入的 `--contract` 所有字段完全一致，缺失或不一致均退出 2；更换契约后必须重新生成并重新审查预期，不能复用旧预期。trace 只能是相对 manifest 目录的安全路径；绝对路径、驱动器路径、符号链接或 `..` 导致的目录逃逸均退出 2。生成器的预期来自当前引擎，真实语料应由人工审查后再长期保存。
 
 严格审查门禁通过 `verify --require-reviewed` 启用。每个 case 必须包含 `review: {"status":"approved","reviewer":"..."}`；缺失或其他状态会产生 review.status mismatch 并退出 1，approved 缺 reviewer 或 review 类型损坏退出 2。报告包含 review_required、每用例 review 和 unreviewed_case_count，不记录审查时间以保持确定性。默认 verify 不强制该字段，便于开发回归；审查声明本身不构成实际人工审查的证据。
 
@@ -82,6 +82,22 @@ JSON 报告包含 schema/tool 版本、完整契约、事件数、规范化轨�
 ## shift 输出
 
 `preempttrace shift` 只接受 stop interrupt，要求位移后时间非负。输出使用规范化 JSONL，并按新 `t_ms` 稳定排序；因此 stop 可以合法跨过原本相邻的动作。该操作不修改动作内容、不生成新事件，也不重新运行 Agent。
+
+排序结果会再次经过完整结构校验。若平移使显式带 `stop_id` 的 `stop_ack`/`resume` 早于对应 stop、破坏事件唯一性或使 metadata 不再位于首位，命令退出 2 且不写出输出文件。对于不带 `stop_id` 的旧式确认，stop 后移可能让其不再匹配并产生 `STOP_ACK_MISSING`；这属于契约判定而不是结构错误。
+
+## probe 时序边界扫描
+
+```bash
+preempttrace probe TRACE --contract CONTRACT --event-id STOP_ID \
+  --min-delta-ms N --max-delta-ms N --step-ms N \
+  [--format text|json] [--output PATH]
+```
+
+`probe` 对单个已记录 stop 的位移网格逐点执行与 `shift` 相同的 schedule-only 平移和契约检查。网格从 `min_delta_ms` 开始、步长 `step_ms` 为正整数、包含不超过 `max_delta_ms` 的最后一个点；最多 1001 个采样点。`min_delta_ms` 导致负时间、目标不是 stop、任一平移产生结构无效轨迹或 `min > max` 均退出 2。
+
+每个采样点记录：`delta_ms`、`stop_t_ms`、`passed`、完整六类 `violation_counts`，以及相对原轨迹的 `new_violations` / `resolved_violations`（按 `(rule_id, event_id)` 出现次数做多重集合差，每项含 `rule_id`、`event_id`、`t_ms`）。完整证据可对相应位移执行 `shift` 后再 `check`。报告还包含原始 stop 时间、原始通过状态、`summary`（采样数、通过/失败数、首个失败偏移与 stop 时间）和稳定排序的 `samples`。
+
+JSON 报告 `schema_version=1.0`，不写入当前时间；文本报告按连续区间汇总通过/失败及新增规则。退出码：0 表示所有采样点通过，1 表示至少一个采样点失败，2 表示输入错误。`probe` 不重新运行模型，也不自动缩小失败轨迹或生成新的动作序列。
 
 ## Desktop 适配器输入
 
