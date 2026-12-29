@@ -531,3 +531,11 @@ wheel 包含全部 11 个 Python 模块、LICENSE、METADATA、WHEEL、entry_poi
 CI 运行记录：https://github.com/KlldYKG/PreemptTrace/actions/runs/52469039197
 
 这次问题属于托管 runner 调度，不是代码或测试失败；解决方式是限制矩阵并发，未降低覆盖矩阵或跳过测试。
+
+### CI 最终收敛记录（macos-15 固定镜像）
+
+将 macOS 镜像固定为 `macos-15`（提交 `93a90bb`）后的运行 52477855148：Windows 与 Ubuntu 两个作业首次即成功；macOS 作业三次尝试的结论分别是 cancelled、cancelled、success——前两次均为排队约 15 分钟未分配 runner 被平台自动取消（与代码无关），第三次实际运行并通过。运行最终 conclusion 为 success，三个操作系统作业 × 各自内部 Python 3.11、3.12、3.13、3.14 全部通过。
+
+CI 记录：https://github.com/KlldYKG/PreemptTrace/actions/runs/52477855148
+
+至此 1.0.0 的托管 CI 验证收敛：同样 72 项测试与冒烟检查在 Windows、Ubuntu、macOS × Python 3.11—3.14 的矩阵中，先后通过 12/12 逐组合矩阵（运行 52469039197）与 3/3 按系统分组矩阵（运行 52472385588），最终在固定 `macos-15` 镜像的提交 `93a90bb` 上再次 3/3 通过。期间所有取消均为 GitHub 免费 macOS runner 的调度排队，无任何测试失败。
