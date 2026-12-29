@@ -520,4 +520,14 @@ wheel 包含全部 11 个 Python 模块、LICENSE、METADATA、WHEEL、entry_poi
 
 ### 1.0 证据边界与托管 CI
 
-本轮未新增生产轨迹、第三方厂商日志或 LLM Agent 轨迹；1.0 只冻结接口、格式与判定语义，不扩大真实效果证明。托管 CI 将覆盖 Windows、Ubuntu、macOS × Python 3.11—3.14，实际结果在推送后补记。
+本轮未新增生产轨迹、第三方厂商日志或 LLM Agent 轨迹；1.0 只冻结接口、格式与判定语义，不扩大真实效果证明。
+
+托管 CI 实测过程：
+
+- 1.0 代码提交 `594ef11` 的 push 运行 52462628927 中，12 个作业有 11 个成功（Windows、Ubuntu、macOS × Python 3.11—3.14 中除 macOS 3.12 外的全部组合）；macOS 3.12 未分配到 runner，排队 15 分钟后被 GitHub 取消，并非测试失败。
+- 单作业重跑（原作业 162294942516）与手动触发完整 12 作业运行 52466880640 也各出现 1 个 macOS 作业在 15 分钟排队后被取消，且每次其余 3 个 macOS 组合和全部 8 个 Windows/Ubuntu 组合均成功。现象与 macOS 并发作业上限一致：4 个 macOS 作业同时排队时只启动 3 个。
+- 将 CI workflow 设置为 `max-parallel: 3`（提交 `1eb5e4f`）后，运行 52469039197 **12/12 全部成功**：Windows、Ubuntu、macOS × Python 3.11、3.12、3.13、3.14。每个作业均实际执行安装、72 项单元测试、good/SARIF/probe 冒烟、生成语料 verify、Desktop/MCP/完整会话适配器冒烟。
+
+CI 运行记录：https://github.com/KlldYKG/PreemptTrace/actions/runs/52469039197
+
+这次问题属于托管 runner 调度，不是代码或测试失败；解决方式是限制矩阵并发，未降低覆盖矩阵或跳过测试。
