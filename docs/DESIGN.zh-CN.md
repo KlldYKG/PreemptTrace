@@ -41,6 +41,8 @@ MVP 保留五个差异化要素：
 
 0.3 的输入适配器采用白名单而非静默丢弃未知消息。Desktop 映射显式 desktop-v1 记录；MCP 将 tools/call 请求与成功响应关联为 proposed/executed，并要求调用方显式提供风险和观察引用。控制面使用 preempttrace/* 扩展而非冒充 MCP 标准。JSON-RPC error 因执行语义不明确而拒绝转换，避免把可能的失败或副作用误判为安全。所有适配结果都会再次通过核心事件校验。
 
+0.7 在不改变默认严格模式的前提下增加完整会话模式。已知 MCP 生命周期消息必须逐条进入 kept/skipped/rejected 审计账本，未知消息仍拒绝；这不是静默过滤。风险注解策略是显式选择：仅在 read-only-hint 模式下才将 `tools/list` 的 readOnlyHint=true 推导为 low，其他情况保守为 high，观察引用只能来自真实先前观察，不虚构序号。策略来源会随决策保存，rejected 输入也能生成审计报告。事件 ID 锚定原始输入行号，因此与预过滤轨迹的 ID 不逐字相同，但核心字段可做语义等价验证。
+
 ## 4. 规则与关联语义
 
 - 只有 `status=executed` 的动作参与观察年龄、stop 后执行和高风险确认检查。

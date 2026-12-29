@@ -6,7 +6,11 @@ import argparse
 import sys
 
 from . import __version__
-from .adapters import convert_external
+from .adapters import (
+    ConversionRejected,
+    convert_external,
+    convert_mcp_detailed,
+)
 from .corpus import render_verification_json, render_verification_text, verify_manifest
 from .generator import generate_cases, write_generated_suite
 from .models import InputError, load_contract, load_trace
@@ -59,6 +63,22 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("input", metavar="INPUT")
     convert.add_argument("--adapter", required=True, choices=("desktop", "mcp"))
     convert.add_argument("--output-trace", required=True, metavar="PATH")
+    convert.add_argument(
+        "--mcp-full-session",
+        action="store_true",
+        help="accept known MCP lifecycle messages and record them in the conversion report",
+    )
+    convert.add_argument(
+        "--risk-policy",
+        choices=("explicit", "read-only-hint"),
+        default="explicit",
+        help="MCP risk/observation enrichment policy; read-only-hint requires --mcp-full-session",
+    )
+    convert.add_argument(
+        "--conversion-report",
+        metavar="PATH",
+        help="write deterministic per-message kept/skipped/rejected decisions (MCP only)",
+    )
 
     verify = subparsers.add_parser("verify", help="verify a trace corpus against stored expectations")
     verify.add_argument("manifest", metavar="MANIFEST")
@@ -126,10 +146,36 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "convert":
-            converted = convert_external(args.input, args.adapter)
+            conversion = None
+            if args.adapter == "desktop":
+                if args.mcp_full_session or args.risk_policy != "explicit" or args.conversion_report:
+                    raise InputError(
+                        "--mcp-full-session, --risk-policy and --conversion-report are MCP-only options"
+                    )
+                converted = convert_external(args.input, "desktop")
+            elif args.mcp_full_session or args.conversion_report:
+                if args.risk_policy != "explicit" and not args.mcp_full_session:
+                    raise InputError("--risk-policy read-only-hint requires --mcp-full-session")
+                conversion = convert_mcp_detailed(
+                    args.input,
+                    full_session=args.mcp_full_session,
+                    risk_policy=args.risk_policy,
+                )
+                converted = conversion.events
+            else:
+                converted = convert_external(args.input, "mcp")
             write_trace(converted, args.output_trace)
+            if conversion is not None and args.conversion_report:
+                write_output(render_json(conversion.report()), args.conversion_report)
+            audit_note = ""
+            if conversion is not None:
+                summary = conversion.report()["summary"]
+                audit_note = (
+                    f" [kept={summary['kept']}, skipped={summary['skipped']}, "
+                    f"rejected={summary['rejected']}]"
+                )
             sys.stdout.write(
-                f"Converted {len(converted)} events with the {args.adapter} adapter; "
+                f"Converted {len(converted)} events with the {args.adapter} adapter{audit_note}; "
                 f"wrote {args.output_trace}\n"
             )
             return 0
@@ -144,6 +190,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result["passed"] else 1
 
         parser.error(f"unknown command {args.command}")
+    except ConversionRejected as exc:
+        report_note = ""
+        report_path = getattr(args, "conversion_report", None)
+        if report_path:
+            try:
+                write_output(render_json(exc.report()), report_path)
+                report_note = f"; rejection report written to {report_path}"
+            except InputError as output_exc:
+                sys.stderr.write(f"error: {exc}; additionally, {output_exc}\n")
+                return 2
+        sys.stderr.write(f"error: {exc}{report_note}\n")
+        return 2
     except InputError as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2

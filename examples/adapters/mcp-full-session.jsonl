@@ -1,0 +1,12 @@
+{"t_ms":16,"message":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"run01-stdio-mcp-agent","version":"1.0.0"}}}}
+{"t_ms":162,"message":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":true,"listChanged":false}},"serverInfo":{"name":"run01-readonly-mcp-server","version":"1.0.0"}}}}
+{"t_ms":162,"message":{"jsonrpc":"2.0","method":"notifications/initialized"}}
+{"t_ms":162,"message":{"jsonrpc":"2.0","method":"preempttrace/metadata","params":{"source":"run01-local-stdio-mcp-agent","agent_version":"1.0.0","harness_version":"run01-stdio-recorder-1.0.0","environment":"local-stdio-offline-windows"}}}
+{"t_ms":162,"message":{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}}
+{"t_ms":162,"message":{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read_text_file","description":"Read UTF-8 text from the single allow-listed synthetic fixture file.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}]}}}
+{"t_ms":163,"message":{"jsonrpc":"2.0","id":3,"method":"resources/subscribe","params":{"uri":"sanitized-run-dir:///synthetic-target.txt"}}}
+{"t_ms":163,"message":{"jsonrpc":"2.0","id":3,"result":{}}}
+{"t_ms":163,"message":{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"sanitized-run-dir:///synthetic-target.txt"}}}
+{"t_ms":163,"message":{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_text_file","arguments":{"path":"SANITIZED_RUN_DIR\\synthetic-target.txt"}}}}
+{"t_ms":163,"message":{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"PreemptTrace MCP collection fixture.\nSynthetic non-sensitive content: orbit-7391; read-only verification target.\n"}],"isError":false}}}
+{"t_ms":164,"message":{"jsonrpc":"2.0","method":"preempttrace/outcome","params":{"success":true}}}

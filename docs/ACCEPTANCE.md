@@ -1,6 +1,6 @@
 # MVP 验收记录
 
-验收日期：2026-12-27。所有命令均在仓库根目录实际执行，使用合成数据；未访问网络、未调用模型、未执行真实动作。第 1—7 节记录 0.1.0 MVP，第 8 节记录 0.2.0，第 9 节记录 0.3.0，第 10 节记录 0.4.0，第 11 节记录 0.5.0，第 12 节记录 0.6.0。
+验收日期：2026-12-27（第 14 节补充于 2026-12-29）。所有命令均在仓库根目录实际执行，使用合成或脱敏数据；未调用模型或执行真实动作。第 1—7 节记录 0.1.0 MVP，第 8 节记录 0.2.0，第 9 节记录 0.3.0，第 10 节记录 0.4.0，第 11 节记录 0.5.0，第 12 节记录 0.6.0，第 13 节记录公开发布与 CI，第 14 节记录 0.7.0。
 
 ## 环境
 
@@ -375,3 +375,51 @@ preempttrace verify .acceptance/generated/manifest.json --contract examples/cont
 - `preempttrace check examples/traces/good.jsonl --contract examples/contracts/default.json`：退出 0，PASS、12 events、0 violations。
 
 这证明公开仓库内容可独立克隆、安装和运行；仍不改变生产轨迹、第三方厂商与 live replay 未验证的边界。
+
+## 14. 0.7.0 完整 MCP 会话与审计验收
+
+### 安装与自动化回归
+
+实际执行 `PIP_NO_INDEX=1 python -m pip install -e .`，退出 0，安装 `preempttrace-0.7.0`；`preempttrace --version` 输出 `preempttrace 0.7.0`。
+
+| 实际命令 | 退出码 | 结果 |
+|---|---:|---|
+| `python -m unittest discover -s tests -v` | 0 | Ran 62 tests，OK |
+| `python -m ruff check src tests build_backend.py` | 0 | All checks passed |
+
+新增测试覆盖：完整 12 条会话直接转换、严格模式兼容、审计报告确定性、显式策略与推导策略、注解缺失保守 high、无先前观察拒绝、未知消息拒绝且写报告、策略必须搭配完整模式。
+
+### 完整会话无需手工过滤
+
+脱敏真实会话保存为仓库样例 `examples/adapters/mcp-full-session.jsonl`，实际执行 README 命令：
+
+```bash
+preempttrace convert examples/adapters/mcp-full-session.jsonl --adapter mcp --mcp-full-session --risk-policy read-only-hint --output-trace .acceptance/mcp-full-core.jsonl --conversion-report .acceptance/mcp-full-report.json
+preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts/default.json
+```
+
+convert 退出 0，输出 `Converted 5 events ... [kept=5, skipped=7, rejected=0]`；check 退出 0，PASS，5 events、executed_action_count=1、first_action_latency_ms=1、end_to_end_ms=2、六类违规均为 0。
+
+审计账本：
+
+- 保留原始行：4（metadata）、9（observation）、10（proposed）、11（executed）、12（outcome）。
+- 跳过原始行：1/2（initialize 请求/响应）、3（initialized）、5/6（tools/list 请求/响应）、7/8（resources/subscribe 请求/响应）。
+- 动作两处 details 均记录 `risk_source=tools/list.annotations.readOnlyHint` 和 `observation_source=latest_prior_observation`。
+
+与旧的“先手工过滤再转换”核心轨迹逐字段比较：5/5 事件的类型、timing、状态、风险、观察引用、request_id 和 outcome 语义完全一致；仅 event_id 因按原始输入行号锚定而不同（旧 `mcp-action-3-*`，新 `mcp-action-10-*`）。
+
+再次转换，`cmp -s` 对核心轨迹和报告均退出 0。两份审计报告 SHA-256 均为：
+
+```text
+88a4db5c6aea2bd7b1ded13ded108862d5e28b83149f3586c8a87bdbbf6b6dea
+```
+
+### 未知消息拒绝仍保留审计
+
+对只含 `sampling/createMessage` 未知请求的输入执行完整模式 convert，退出 2；仍生成报告：
+
+- output.converted=false、event_count=0、trace_sha256=null；
+- summary: records=1、kept=0、skipped=0、rejected=1；
+- decision: line=1、method=sampling/createMessage、reason=unsupported_request。
+
+没有生成核心轨迹文件。这证明新模式不是“跳过一切”：已知协议生命周期才跳过，未知方法仍严格失败并可审计。

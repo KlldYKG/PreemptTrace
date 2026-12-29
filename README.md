@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml/badge.svg)](https://github.com/KlldYKG/PreemptTrace/actions/workflows/ci.yml)
 
-> **Public Alpha 0.6.0**：Windows、macOS、Linux × Python 3.11—3.13 的 CI 矩阵已实际通过。真实证据目前限于可复现的本地 MCP stdio 协议集成轨迹；不代表生产环境、第三方厂商或 LLM Agent 已验证。
+> **Public Alpha · 开发主分支 0.7.0**：Windows、macOS、Linux × Python 3.11—3.13 的 CI 矩阵已实际通过。v0.6.0-alpha 已发布；0.7.0 的完整 MCP 会话转换是本轮新增能力。真实证据目前限于可复现的本地 MCP stdio 协议集成轨迹；不代表生产环境、第三方厂商或 LLM Agent 已验证。
 
 **一个完全本地运行的流式智能体时序契约测试与反事实时序回放工具。**
 
@@ -116,7 +116,14 @@ preempttrace convert examples/adapters/mcp-minimal.jsonl --adapter mcp --output-
 preempttrace check .acceptance/mcp-converted.jsonl --contract examples/contracts/default.json
 ```
 
-两个适配器都是严格白名单实现，输出会再次经过完整核心校验。MCP 工具风险与观察引用必须显式写在 `_meta.preempttrace`；控制事件使用 `preempttrace/*` 扩展消息，不冒充 MCP 标准方法。支持范围与限制见 [docs/TRACE_FORMAT.md](docs/TRACE_FORMAT.md)。
+转换未预先筛选的完整 MCP 会话，并显式选择注解推导策略：
+
+```bash
+preempttrace convert examples/adapters/mcp-full-session.jsonl --adapter mcp --mcp-full-session --risk-policy read-only-hint --output-trace .acceptance/mcp-full-core.jsonl --conversion-report .acceptance/mcp-full-report.json
+preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts/default.json
+```
+
+该真实脱敏会话共 12 条消息：报告 `kept=5, skipped=7, rejected=0`。`initialize`、`tools/list`、`resources/subscribe` 等已知协议消息被显式跳过并逐条记录；`read-only-hint` 仅把 `tools/list` 中 `readOnlyHint=true` 的工具推导为 low，其他情况保守推导为 high，观察序号取最近先前观察；inline `_meta.preempttrace` 若存在则优先。未知请求/通知仍被拒绝，且 `--conversion-report` 在拒绝时会写出 `converted=false` 的审计报告。默认严格白名单模式不变，完整会话能力必须显式开启。支持范围与限制见 [docs/TRACE_FORMAT.md](docs/TRACE_FORMAT.md)。
 
 ## 契约与规则
 
@@ -177,7 +184,7 @@ preempttrace check .acceptance/mcp-converted.jsonl --contract examples/contracts
 - 生成 manifest 的预期来自当前引擎，只能用于后续回归对比，不等于独立人工标注；真实语料仍需人工审查预期结果。approved/reviewer 只是审查声明，工具无法证明审查确实发生。
 - seeded 生成器目前覆盖 10 类受控场景和时间扰动；尚未实现通用任意事件序列生成、失败用例自动缩小、live replay 或分布式轨迹合并。
 - 已支持嵌套 stop/resume；多 session、多 Agent 和分布式时钟合并仍需后续扩展。
-- Desktop/MCP 适配器只覆盖文档化白名单和合成样例，尚未验证真实厂商日志；未知消息默认拒绝而不是静默忽略。
+- Desktop/MCP 适配器只覆盖文档化白名单；完整 MCP 模式处理已知协议消息并记录审计账本，未知消息仍严格拒绝。尚未验证真实第三方厂商日志。
 - 报告不含当前时间，重复检查同一输入会得到字节一致的 JSON。
 
 ## 验收与路线

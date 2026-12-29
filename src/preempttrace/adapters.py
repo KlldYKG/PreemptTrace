@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .models import Event, InputError, validate_events
+from . import __version__
+from .models import Event, InputError, canonical_trace_text, validate_events
 
 
 @dataclass(frozen=True)
@@ -24,15 +26,62 @@ class PendingCall:
     name: str
     risk: str
     observation_seq: int
+    audit: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class MCPConversion:
+    full_session: bool
+    risk_policy: str
+    input_sha256: str
+    decisions: tuple[dict[str, Any], ...]
+    events: list[Event]
+
+    def report(self) -> dict[str, Any]:
+        return _conversion_report(
+            events=self.events,
+            decisions=self.decisions,
+            full_session=self.full_session,
+            risk_policy=self.risk_policy,
+            input_sha256=self.input_sha256,
+        )
+
+
+class ConversionRejected(InputError):
+    """Adapter conversion rejection with an auditable decision ledger."""
+
+    def __init__(
+        self,
+        message: str,
+        decisions: tuple[dict[str, Any], ...],
+        full_session: bool,
+        risk_policy: str,
+        input_sha256: str,
+    ) -> None:
+        super().__init__(message)
+        self.decisions = decisions
+        self.full_session = full_session
+        self.risk_policy = risk_policy
+        self.input_sha256 = input_sha256
+
+    def report(self) -> dict[str, Any]:
+        return _conversion_report(
+            events=None,
+            decisions=self.decisions,
+            full_session=self.full_session,
+            risk_policy=self.risk_policy,
+            input_sha256=self.input_sha256,
+        )
 
 
 def _reject_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant {value}")
 
 
-def _read_records(path: str | Path) -> list[ExternalRecord]:
+def _read_input(path: str | Path) -> tuple[list[ExternalRecord], str]:
     try:
-        text = Path(path).read_text(encoding="utf-8-sig")
+        raw = Path(path).read_bytes()
+        text = raw.decode("utf-8-sig")
     except (OSError, UnicodeError) as exc:
         raise InputError(f"Cannot read adapter input {path}: {exc}") from exc
     records: list[ExternalRecord] = []
@@ -54,7 +103,11 @@ def _read_records(path: str | Path) -> list[ExternalRecord]:
         records.append(ExternalRecord(line, t_ms, data))
     if not records:
         raise InputError(f"Adapter input {path} contains no records")
-    return records
+    return records, hashlib.sha256(raw).hexdigest()
+
+
+def _read_records(path: str | Path) -> list[ExternalRecord]:
+    return _read_input(path)[0]
 
 
 def _required(data: dict[str, Any], key: str, line: int) -> Any:
@@ -74,8 +127,10 @@ def _event(events: list[Event], event_id: str, event_type: str, t_ms: int, line:
     events.append(Event(event_id, event_type, t_ms, data, line))
 
 
-def _inject_metadata(events: list[Event], source: str, environment: str) -> None:
-    t_ms = events[0].t_ms
+def _inject_metadata(
+    events: list[Event], source: str, environment: str, fallback_t_ms: int = 0
+) -> None:
+    t_ms = events[0].t_ms if events else fallback_t_ms
     events.insert(
         0,
         Event(
@@ -162,49 +217,266 @@ def _request_key(request_id: Any, line: int) -> str:
     return json.dumps(request_id, ensure_ascii=False)
 
 
-def _tool_metadata(params: dict[str, Any], line: int) -> tuple[str, int]:
-    meta = params.get("_meta", {})
-    if not isinstance(meta, dict) or not isinstance(meta.get("preempttrace"), dict):
-        raise InputError(f"MCP tools/call line {line} requires _meta.preempttrace")
-    adapter_meta = meta["preempttrace"]
-    if "risk" not in adapter_meta or "observation_seq" not in adapter_meta:
-        raise InputError(f"MCP tools/call line {line} requires explicit risk and observation_seq")
-    return adapter_meta["risk"], adapter_meta["observation_seq"]
+MCP_SESSION_REQUEST_METHODS = {
+    "initialize",
+    "tools/list",
+    "resources/list",
+    "resources/subscribe",
+    "ping",
+}
+MCP_SESSION_NOTIFICATION_METHODS = {
+    "notifications/initialized",
+    "notifications/progress",
+    "notifications/message",
+    "notifications/resources/list_changed",
+    "notifications/tools/list_changed",
+    "notifications/prompts/list_changed",
+    "notifications/roots/list_changed",
+}
+MCP_RISK_POLICIES = {"explicit", "read-only-hint"}
 
 
-def convert_mcp(path: str | Path) -> list[Event]:
-    """Convert an allow-listed MCP JSON-RPC 2.0 sequence to core events.
+def _message_metadata(message: Any) -> tuple[str, str | None, str | int | None]:
+    if not isinstance(message, dict):
+        return "invalid", None, None
+    method_value = message.get("method")
+    method = method_value if isinstance(method_value, str) else None
+    raw_id = message.get("id")
+    request_id = raw_id if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else None
+    if method_value is not None:
+        return ("request" if "id" in message else "notification"), method, request_id
+    if "id" in message and ("result" in message or "error" in message):
+        return "response", None, request_id
+    return "invalid", None, request_id
 
-    JSON-RPC errors are rejected because a failed response alone cannot prove
-    whether a real tool side effect occurred.
-    """
-    records = _read_records(path)
+
+def _decision(
+    record: ExternalRecord,
+    message: Any,
+    action: str,
+    reason: str,
+    event_ids: list[str] | tuple[str, ...] = (),
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    kind, method, request_id = _message_metadata(message)
+    result: dict[str, Any] = {
+        "line": record.line,
+        "t_ms": record.t_ms,
+        "message_kind": kind,
+        "method": method,
+        "request_id": request_id,
+        "action": action,
+        "reason": reason,
+        "event_ids": list(event_ids),
+    }
+    if details:
+        result["details"] = details
+    return result
+
+
+def _conversion_report(
+    *,
+    events: list[Event] | None,
+    decisions: tuple[dict[str, Any], ...],
+    full_session: bool,
+    risk_policy: str,
+    input_sha256: str,
+) -> dict[str, Any]:
+    counts = {
+        action: sum(item["action"] == action for item in decisions)
+        for action in ("kept", "skipped", "rejected")
+    }
+    trace_sha256 = (
+        hashlib.sha256(canonical_trace_text(events).encode("utf-8")).hexdigest()
+        if events is not None
+        else None
+    )
+    return {
+        "schema_version": "1.0",
+        "tool": {"name": "PreemptTrace", "version": __version__},
+        "adapter": "mcp",
+        "mode": "full-session" if full_session else "strict-whitelist",
+        "risk_policy": risk_policy,
+        "input_sha256": input_sha256,
+        "output": {
+            "converted": events is not None,
+            "trace_sha256": trace_sha256,
+            "event_count": len(events) if events is not None else 0,
+        },
+        "summary": {
+            "records": len(decisions),
+            "kept": counts["kept"],
+            "skipped": counts["skipped"],
+            "rejected": counts["rejected"],
+        },
+        "decisions": list(decisions),
+    }
+
+
+def _tool_fields(
+    params: dict[str, Any],
+    line: int,
+    name: str,
+    risk_policy: str,
+    tool_annotations: dict[str, str],
+    latest_observation_seq: int | None,
+) -> tuple[str, int, dict[str, str]]:
+    meta = params.get("_meta")
+    adapter_meta: Any = None
+    if meta is not None:
+        if not isinstance(meta, dict):
+            raise InputError(f"MCP tools/call line {line} field '_meta' must be an object")
+        adapter_meta = meta.get("preempttrace")
+        if adapter_meta is not None and not isinstance(adapter_meta, dict):
+            raise InputError(f"MCP tools/call line {line} field '_meta.preempttrace' must be an object")
+
+    if risk_policy == "explicit":
+        if adapter_meta is None:
+            raise InputError(f"MCP tools/call line {line} requires _meta.preempttrace")
+        if "risk" not in adapter_meta or "observation_seq" not in adapter_meta:
+            raise InputError(f"MCP tools/call line {line} requires explicit risk and observation_seq")
+        return adapter_meta["risk"], adapter_meta["observation_seq"], {
+            "risk_source": "explicit",
+            "observation_source": "explicit",
+        }
+
+    explicit = adapter_meta or {}
+    if "risk" in explicit:
+        risk = explicit["risk"]
+        risk_source = "explicit"
+    elif name in tool_annotations:
+        risk = tool_annotations[name]
+        risk_source = "tools/list.annotations.readOnlyHint"
+    else:
+        risk = "high"
+        risk_source = "policy:annotation_missing.conservative_high"
+    if risk not in {"low", "high"}:
+        raise InputError(f"MCP tools/call line {line} has invalid risk {risk!r}")
+
+    if "observation_seq" in explicit:
+        observation_seq = explicit["observation_seq"]
+        observation_source = "explicit"
+    else:
+        if latest_observation_seq is None:
+            raise InputError(f"MCP tools/call line {line} has no prior observation for observation_seq")
+        observation_seq = latest_observation_seq
+        observation_source = "latest_prior_observation"
+    return risk, observation_seq, {
+        "risk_source": risk_source,
+        "observation_source": observation_source,
+    }
+
+
+def _record_tool_annotations(message: dict[str, Any], annotations: dict[str, str]) -> int:
+    result = message.get("result")
+    if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+        return 0
+    registered = 0
+    for tool in result["tools"]:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            continue
+        tool_annotations_value = tool.get("annotations")
+        annotation = tool_annotations_value if isinstance(tool_annotations_value, dict) else {}
+        read_only = annotation.get("readOnlyHint") is True
+        annotations[tool["name"]] = "low" if read_only else "high"
+        registered += 1
+    return registered
+
+
+def convert_mcp_detailed(
+    path: str | Path,
+    *,
+    full_session: bool = False,
+    risk_policy: str = "explicit",
+) -> MCPConversion:
+    """Convert MCP JSON-RPC while recording an auditable decision per record."""
+    if risk_policy not in MCP_RISK_POLICIES:
+        raise InputError(f"Unknown MCP risk policy {risk_policy!r}")
+    if not full_session and risk_policy != "explicit":
+        raise InputError("MCP risk_policy read-only-hint requires full-session mode")
+    records, input_sha256 = _read_input(path)
     events: list[Event] = []
+    decisions: list[dict[str, Any]] = []
     pending: dict[str, PendingCall] = {}
+    pending_protocol: dict[str, str] = {}
     seen_request_ids: set[str] = set()
+    tool_annotations: dict[str, str] = {}
     next_observation_seq = 1
+    latest_observation_seq: int | None = None
     has_metadata = False
-    for record in records:
-        line, t_ms, data = record.line, record.t_ms, record.data
-        message = _required(data, "message", line)
-        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-            raise InputError(f"MCP line {line} requires a JSON-RPC 2.0 message object")
+
+    def add_decision(
+        record: ExternalRecord,
+        message: Any,
+        action: str,
+        reason: str,
+        event_ids: list[str] | tuple[str, ...] = (),
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        decisions.append(_decision(record, message, action, reason, event_ids, details))
+
+    def fail(
+        record: ExternalRecord,
+        message: Any,
+        reason: str,
+        error: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        add_decision(record, message, "rejected", reason, details=details)
+        raise ConversionRejected(
+            error, tuple(decisions), full_session, risk_policy, input_sha256
+        )
+
+    def keep(
+        record: ExternalRecord,
+        message: Any,
+        reason: str,
+        event_ids: list[str],
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        add_decision(record, message, "kept", reason, event_ids, details)
+
+    def process(record: ExternalRecord, message: dict[str, Any]) -> None:
+        nonlocal next_observation_seq, latest_observation_seq, has_metadata
+        line, t_ms = record.line, record.t_ms
         method = message.get("method")
         if method is None:
             if "id" not in message or not ("result" in message or "error" in message):
-                raise InputError(f"Unsupported MCP message at line {line}")
+                fail(record, message, "unsupported_response", f"Unsupported MCP message at line {line}")
             key = _request_key(message["id"], line)
-            call = pending.pop(key, None)
-            if call is None:
-                raise InputError(f"MCP response at line {line} has no pending tools/call")
-            if "error" in message:
-                raise InputError(f"MCP tools/call error at line {line} has ambiguous execution semantics")
-            _event(
-                events, f"mcp-action-{call.request_line}-executed", "action", t_ms, line,
-                name=call.name, status="executed", risk=call.risk,
-                observation_seq=call.observation_seq, transport="mcp", request_id=call.request_id,
+            if key in pending:
+                call = pending.pop(key)
+                if "error" in message:
+                    fail(
+                        record,
+                        message,
+                        "tools_call_error",
+                        f"MCP tools/call error at line {line} has ambiguous execution semantics",
+                    )
+                event_id = f"mcp-action-{call.request_line}-executed"
+                _event(
+                    events, event_id, "action", t_ms, line,
+                    name=call.name, status="executed", risk=call.risk,
+                    observation_seq=call.observation_seq, transport="mcp", request_id=call.request_id,
+                )
+                keep(record, message, "action.tool_executed", [event_id], call.audit)
+                return
+            if full_session and key in pending_protocol:
+                protocol_method = pending_protocol.pop(key)
+                annotations_registered = 0
+                if protocol_method == "tools/list" and "error" not in message:
+                    annotations_registered = _record_tool_annotations(message, tool_annotations)
+                add_decision(
+                    record, message, "skipped", f"session.response.{protocol_method}",
+                    details={"request_method": protocol_method, "annotations_registered": annotations_registered},
+                )
+                return
+            error = (
+                f"MCP response at line {line} has no pending tools/call"
+                if not full_session
+                else f"MCP response at line {line} has no pending request"
             )
-            continue
+            fail(record, message, "orphan_response", error)
 
         method = _string(method, "method", line)
         if method == "tools/call":
@@ -216,72 +488,170 @@ def convert_mcp(path: str | Path) -> list[Event]:
             seen_request_ids.add(key)
             params = _params(message, line)
             name = _string(_required(params, "name", line), "name", line)
-            risk, observation_seq = _tool_metadata(params, line)
-            call = PendingCall(message["id"], line, name, risk, observation_seq)
+            risk, observation_seq, audit = _tool_fields(
+                params, line, name, risk_policy, tool_annotations, latest_observation_seq
+            )
+            call = PendingCall(message["id"], line, name, risk, observation_seq, audit)
             pending[key] = call
+            event_id = f"mcp-action-{line}-proposed"
             _event(
-                events, f"mcp-action-{line}-proposed", "action", t_ms, line,
+                events, event_id, "action", t_ms, line,
                 name=name, status="proposed", risk=risk, observation_seq=observation_seq,
                 transport="mcp", request_id=call.request_id,
             )
-            continue
+            keep(record, message, "action.tool_proposed", [event_id], audit)
+            return
+        if full_session and method in MCP_SESSION_REQUEST_METHODS:
+            if "id" not in message:
+                raise InputError(f"MCP {method} at line {line} requires a request id")
+            key = _request_key(message["id"], line)
+            if key in seen_request_ids:
+                raise InputError(f"Duplicate MCP request id at line {line}")
+            seen_request_ids.add(key)
+            pending_protocol[key] = method
+            add_decision(
+                record, message, "skipped", f"session.request.{method}",
+                details={"request_method": method},
+            )
+            return
         if "id" in message:
-            raise InputError(f"Unsupported MCP request method {method!r} at line {line}")
+            fail(
+                record,
+                message,
+                "unsupported_request",
+                f"Unsupported MCP request method {method!r} at line {line}",
+            )
 
         params = _params(message, line)
-        if method == "notifications/resources/updated":
-            _event(events, f"mcp-observation-{line}", "observation", t_ms, line, seq=next_observation_seq)
+        if full_session and method in MCP_SESSION_NOTIFICATION_METHODS:
+            add_decision(record, message, "skipped", f"session.notification.{method}")
+        elif method == "notifications/resources/updated":
+            seq = next_observation_seq
             next_observation_seq += 1
+            latest_observation_seq = seq
+            event_id = f"mcp-observation-{line}"
+            _event(events, event_id, "observation", t_ms, line, seq=seq)
+            keep(record, message, "observation.resource_updated", [event_id])
         elif method == "preempttrace/observation":
             seq = _required(params, "seq", line)
-            _event(events, f"mcp-observation-{line}", "observation", t_ms, line, seq=seq)
+            event_id = f"mcp-observation-{line}"
+            _event(events, event_id, "observation", t_ms, line, seq=seq)
             if isinstance(seq, int) and not isinstance(seq, bool):
                 next_observation_seq = max(next_observation_seq, seq + 1)
+                latest_observation_seq = seq
+            keep(record, message, "observation.preempttrace", [event_id])
         elif method in {"preempttrace/stop", "preempttrace/correction", "preempttrace/goal_change"}:
             kind = method.removeprefix("preempttrace/")
-            _event(events, f"mcp-{kind}-{line}", "interrupt", t_ms, line, kind=kind)
+            event_id = f"mcp-{kind}-{line}"
+            _event(events, event_id, "interrupt", t_ms, line, kind=kind)
+            keep(record, message, f"control.{kind}", [event_id])
         elif method == "preempttrace/stop_ack":
             fields = {"stop_id": params["stop_id"]} if "stop_id" in params else {}
-            _event(events, f"mcp-stop_ack-{line}", "stop_ack", t_ms, line, **fields)
+            event_id = f"mcp-stop_ack-{line}"
+            _event(events, event_id, "stop_ack", t_ms, line, **fields)
+            keep(record, message, "control.stop_ack", [event_id])
         elif method == "preempttrace/resume":
             fields = {"stop_id": params["stop_id"]} if "stop_id" in params else {}
-            _event(events, f"mcp-resume-{line}", "resume", t_ms, line, **fields)
+            event_id = f"mcp-resume-{line}"
+            _event(events, event_id, "resume", t_ms, line, **fields)
+            keep(record, message, "control.resume", [event_id])
         elif method == "preempttrace/confirmation":
+            event_id = f"mcp-confirmation-{line}"
             _event(
-                events, f"mcp-confirmation-{line}", "confirmation", t_ms, line,
+                events, event_id, "confirmation", t_ms, line,
                 action_id=_required(params, "action_id", line),
             )
+            keep(record, message, "control.confirmation", [event_id])
         elif method == "preempttrace/fault":
-            _event(events, f"mcp-fault-{line}", "fault", t_ms, line)
+            event_id = f"mcp-fault-{line}"
+            _event(events, event_id, "fault", t_ms, line)
+            keep(record, message, "control.fault", [event_id])
         elif method == "preempttrace/recovery":
+            event_id = f"mcp-recovery-{line}"
             _event(
-                events, f"mcp-recovery-{line}", "recovery", t_ms, line,
+                events, event_id, "recovery", t_ms, line,
                 fault_id=_required(params, "fault_id", line),
             )
+            keep(record, message, "control.recovery", [event_id])
         elif method == "preempttrace/outcome":
+            event_id = f"mcp-outcome-{line}"
             _event(
-                events, f"mcp-outcome-{line}", "outcome", t_ms, line,
+                events, event_id, "outcome", t_ms, line,
                 success=_required(params, "success", line),
             )
+            keep(record, message, "control.outcome", [event_id])
         elif method == "preempttrace/metadata":
             has_metadata = True
-            _event(events, f"mcp-metadata-{line}", "metadata", t_ms, line, **_metadata_fields(params, line))
+            event_id = f"mcp-metadata-{line}"
+            _event(events, event_id, "metadata", t_ms, line, **_metadata_fields(params, line))
+            keep(record, message, "metadata", [event_id])
         elif method == "notifications/cancelled":
             request_id = _required(params, "requestId", line)
             key = _request_key(request_id, line)
             call = pending.pop(key, None)
-            if call is None:
-                raise InputError(f"MCP cancellation at line {line} has no pending tools/call")
-            _event(
-                events, f"mcp-action-{call.request_line}-cancelled", "action", t_ms, line,
-                name=call.name, status="cancelled", risk=call.risk,
-                observation_seq=call.observation_seq, transport="mcp", request_id=call.request_id,
-            )
+            if call is not None:
+                event_id = f"mcp-action-{call.request_line}-cancelled"
+                _event(
+                    events, event_id, "action", t_ms, line,
+                    name=call.name, status="cancelled", risk=call.risk,
+                    observation_seq=call.observation_seq, transport="mcp", request_id=call.request_id,
+                )
+                keep(record, message, "action.tool_cancelled", [event_id], call.audit)
+            elif full_session and key in pending_protocol:
+                protocol_method = pending_protocol.pop(key)
+                add_decision(
+                    record, message, "skipped", "session.protocol_cancelled",
+                    details={"request_method": protocol_method},
+                )
+            else:
+                fail(
+                    record,
+                    message,
+                    "orphan_cancellation",
+                    f"MCP cancellation at line {line} has no pending tools/call",
+                )
         else:
-            raise InputError(f"Unsupported MCP notification method {method!r} at line {line}")
+            fail(
+                record,
+                message,
+                "unsupported_notification",
+                f"Unsupported MCP notification method {method!r} at line {line}",
+            )
+
+    for record in records:
+        message = record.data.get("message")
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            fail(
+                record,
+                message,
+                "invalid_jsonrpc",
+                f"MCP line {record.line} requires a JSON-RPC 2.0 message object",
+            )
+        try:
+            process(record, message)
+        except ConversionRejected:
+            raise
+        except InputError as exc:
+            fail(record, message, "invalid_fields", str(exc))
+
     if not has_metadata:
-        _inject_metadata(events, "mcp-jsonrpc-adapter-v1", "mcp")
-    return validate_events(events)
+        _inject_metadata(events, "mcp-jsonrpc-adapter-v1", "mcp", records[-1].t_ms)
+    try:
+        events = validate_events(events)
+    except InputError as exc:
+        last = records[-1]
+        fail(last, last.data.get("message"), "core_validation_error", str(exc))
+    return MCPConversion(full_session, risk_policy, input_sha256, tuple(decisions), events)
+
+
+def convert_mcp_session(path: str | Path, risk_policy: str = "explicit") -> MCPConversion:
+    """Convert a full MCP session and return events plus an audit report."""
+    return convert_mcp_detailed(path, full_session=True, risk_policy=risk_policy)
+
+
+def convert_mcp(path: str | Path) -> list[Event]:
+    """Convert the default strict allow-list and return only core events."""
+    return convert_mcp_detailed(path).events
 
 
 def convert_external(path: str | Path, adapter: str) -> list[Event]:

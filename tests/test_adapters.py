@@ -5,9 +5,15 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from preempttrace.adapters import convert_desktop, convert_mcp
+from preempttrace.adapters import (
+    ConversionRejected,
+    convert_desktop,
+    convert_mcp,
+    convert_mcp_detailed,
+    convert_mcp_session,
+)
 from preempttrace.cli import main
-from preempttrace.models import InputError, load_contract
+from preempttrace.models import InputError, load_contract, load_trace
 from preempttrace.report import build_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +162,107 @@ class AdapterTests(unittest.TestCase):
             resume = next(event for event in events if event.event_type == "resume")
             self.assertIn("stop_id", resume.data)
             self.assertTrue(build_report(events, self.contract)["passed"])
+
+    def test_full_session_converts_without_upstream_filtering(self):
+        conversion = convert_mcp_session(EXAMPLES / "mcp-full-session.jsonl", "read-only-hint")
+        self.assertEqual(len(conversion.events), 5)
+        report = conversion.report()
+        self.assertEqual(report["mode"], "full-session")
+        self.assertEqual(report["risk_policy"], "read-only-hint")
+        self.assertEqual(report["summary"], {"records": 12, "kept": 5, "skipped": 7, "rejected": 0})
+        self.assertTrue(report["output"]["converted"])
+        actions = [event for event in conversion.events if event.event_type == "action"]
+        self.assertEqual([event.data["status"] for event in actions], ["proposed", "executed"])
+        self.assertTrue(all(event.data["risk"] == "low" for event in actions))
+        self.assertTrue(all(event.data["observation_seq"] == 1 for event in actions))
+        action_decision = next(item for item in report["decisions"] if item["reason"] == "action.tool_proposed")
+        self.assertEqual(action_decision["details"]["risk_source"], "tools/list.annotations.readOnlyHint")
+        self.assertEqual(action_decision["details"]["observation_source"], "latest_prior_observation")
+        self.assertTrue(build_report(conversion.events, self.contract)["passed"])
+
+    def test_strict_mode_still_rejects_full_session(self):
+        with self.assertRaisesRegex(ConversionRejected, "Unsupported MCP request method 'initialize'"):
+            convert_mcp(EXAMPLES / "mcp-full-session.jsonl")
+
+    def test_cli_full_session_report_is_deterministic(self):
+        outputs = []
+        for index in range(2):
+            trace = self.directory / f"full-{index}.jsonl"
+            report = self.directory / f"full-{index}.report.json"
+            code, stdout, error = self.run_cli([
+                "convert", str(EXAMPLES / "mcp-full-session.jsonl"), "--adapter", "mcp",
+                "--mcp-full-session", "--risk-policy", "read-only-hint",
+                "--output-trace", str(trace), "--conversion-report", str(report),
+            ])
+            self.assertEqual((code, error), (0, ""))
+            self.assertIn("kept=5, skipped=7, rejected=0", stdout)
+            outputs.append((trace.read_bytes(), report.read_bytes()))
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(len(load_trace(self.directory / "full-0.jsonl")), 5)
+
+    def test_read_only_hint_policy_is_conservative_and_audited(self):
+        records = [
+            self.mcp_message(0, {"id": 1, "method": "tools/list", "params": {}}),
+            self.mcp_message(1, {"id": 1, "result": {"tools": [
+                {"name": "read_only_tool", "annotations": {"readOnlyHint": True}},
+                {"name": "write_tool", "annotations": {"readOnlyHint": False}},
+            ]}}),
+            self.observation(),
+            self.mcp_message(2, {"id": 2, "method": "tools/call", "params": {"name": "read_only_tool"}}),
+            self.mcp_message(3, {"id": 2, "result": {"content": []}}),
+            self.mcp_message(4, {"id": 3, "method": "tools/call", "params": {"name": "write_tool"}}),
+            self.mcp_message(5, {"id": 3, "result": {"content": []}}),
+            self.mcp_message(6, {"id": 4, "method": "tools/call", "params": {"name": "unlisted_tool"}}),
+            self.mcp_message(7, {"id": 4, "result": {"content": []}}),
+            self.mcp_message(8, {"method": "preempttrace/outcome", "params": {"success": True}}),
+        ]
+        path = self.write_records("policy.jsonl", records)
+        conversion = convert_mcp_session(path, "read-only-hint")
+        risks = {
+            event.data["name"]: event.data["risk"]
+            for event in conversion.events
+            if event.event_type == "action" and event.data["status"] == "executed"
+        }
+        self.assertEqual(risks, {"read_only_tool": "low", "write_tool": "high", "unlisted_tool": "high"})
+        proposed = [item for item in conversion.report()["decisions"] if item["reason"] == "action.tool_proposed"]
+        self.assertEqual(proposed[0]["details"]["risk_source"], "tools/list.annotations.readOnlyHint")
+        self.assertEqual(proposed[2]["details"]["risk_source"], "policy:annotation_missing.conservative_high")
+
+    def test_read_only_hint_requires_prior_observation(self):
+        path = self.write_records("no-observation.jsonl", [
+            self.mcp_message(0, {"id": 1, "method": "tools/list", "params": {}}),
+            self.mcp_message(1, {"id": 1, "result": {"tools": [{"name": "read_file"}]}}),
+            self.mcp_message(2, {"id": 2, "method": "tools/call", "params": {"name": "read_file"}}),
+            self.mcp_message(3, {"id": 2, "result": {"content": []}}),
+        ])
+        with self.assertRaisesRegex(ConversionRejected, "no prior observation") as caught:
+            convert_mcp_session(path, "read-only-hint")
+        report = caught.exception.report()
+        self.assertFalse(report["output"]["converted"])
+        self.assertEqual(report["decisions"][-1]["action"], "rejected")
+        self.assertEqual(report["summary"]["rejected"], 1)
+
+    def test_unknown_session_message_rejects_and_writes_audit_report(self):
+        path = self.write_records("unknown-session.jsonl", [
+            self.mcp_message(0, {"id": 9, "method": "sampling/createMessage", "params": {}}),
+        ])
+        report_path = self.directory / "unknown.report.json"
+        code, _, error = self.run_cli([
+            "convert", str(path), "--adapter", "mcp", "--mcp-full-session",
+            "--output-trace", str(self.directory / "unused.jsonl"),
+            "--conversion-report", str(report_path),
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("Unsupported MCP request method", error)
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertFalse(report["output"]["converted"])
+        self.assertEqual(report["summary"]["rejected"], 1)
+        self.assertEqual(report["decisions"][-1]["reason"], "unsupported_request")
+        self.assertFalse((self.directory / "unused.jsonl").exists())
+
+    def test_policy_requires_full_session_mode(self):
+        with self.assertRaisesRegex(InputError, "requires full-session mode"):
+            convert_mcp_detailed(EXAMPLES / "mcp-minimal.jsonl", risk_policy="read-only-hint")
 
     def test_external_time_must_be_non_decreasing(self):
         path = self.write_records("backwards.jsonl", [

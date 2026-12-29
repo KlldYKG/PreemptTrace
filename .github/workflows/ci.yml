@@ -34,3 +34,5 @@ jobs:
           python -m preempttrace check .acceptance/desktop-converted.jsonl --contract examples/contracts/default.json
           python -m preempttrace convert examples/adapters/mcp-minimal.jsonl --adapter mcp --output-trace .acceptance/mcp-converted.jsonl
           python -m preempttrace check .acceptance/mcp-converted.jsonl --contract examples/contracts/default.json
+          python -m preempttrace convert examples/adapters/mcp-full-session.jsonl --adapter mcp --mcp-full-session --risk-policy read-only-hint --output-trace .acceptance/mcp-full-core.jsonl --conversion-report .acceptance/mcp-full-report.json
+          python -m preempttrace check .acceptance/mcp-full-core.jsonl --contract examples/contracts/default.json

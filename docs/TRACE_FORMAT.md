@@ -103,13 +103,29 @@ JSON 报告包含 schema/tool 版本、完整契约、事件数、规范化轨�
 
 ## MCP JSON-RPC 适配器输入
 
-`preempttrace convert INPUT --adapter mcp --output-trace OUTPUT` 的每条输入记录包含 `t_ms` 和 `message`，message 必须是 JSON-RPC 2.0 对象。当前白名单：
+`preempttrace convert INPUT --adapter mcp --output-trace OUTPUT` 的每条输入记录包含 `t_ms` 和 `message`，message 必须是 JSON-RPC 2.0 对象。
 
-- `tools/call` 请求及成功 result 响应：分别生成 proposed 和 executed action，并保留 transport=request_id 口径。
-- `notifications/cancelled`：将匹配的待处理调用转为 cancelled，不计为 executed。
-- `notifications/resources/updated`：生成递增 seq 的 observation。
-- `preempttrace/observation`、`stop`、`stop_ack`、`resume`、`correction`、`goal_change`、`confirmation`、`fault`、`recovery`、`outcome`、`metadata`：生成对应核心事件。
+### 默认严格白名单
 
-`preempttrace/*` 是本项目约定的扩展命名空间，不是 MCP 官方标准控制方法。每次 `tools/call` 必须在 `params._meta.preempttrace` 中显式提供 `risk` 和 `observation_seq`，适配器不根据工具名称猜风险。高风险确认必须引用最终 executed action ID。
+默认模式只接收 `tools/call`、成功 result、`notifications/cancelled`、`notifications/resources/updated`、`preempttrace/*` 和核心事件映射。`tools/call` 必须在 `params._meta.preempttrace` 中显式提供 `risk` 和 `observation_seq`；适配器不根据工具名猜风险。未筛选的完整 MCP 会话默认会退出 2。
 
-JSON-RPC error 无法单独证明工具是否已产生副作用，因此当前拒绝转换；未知响应、重复 request id、未知方法和缺失关联也退出 2。未收到响应的调用只保留 proposed，不伪造成 executed。真实 MCP 日志通常还需按产品补充字段映射和消息过滤，当前合成样例不代表生产兼容性已经验证。
+### 完整 MCP 会话模式
+
+使用 `--mcp-full-session` 后，`initialize`、`tools/list`、`resources/list`、`resources/subscribe`、`ping` 请求/响应，以及 `notifications/initialized`、`notifications/progress`、`notifications/message` 和列表变化通知会作为已知协议消息显式跳过，不会生成核心事件。`tools/list` 响应同时登记工具注解供策略使用。未知请求、通知、无主响应或未知取消仍拒绝，不静默忽略。
+
+工具字段有两种显式策略：
+
+| 策略 | 风险 | observation_seq |
+|---|---|---|
+| 默认 `--risk-policy explicit` | 必须由 `_meta.preempttrace.risk` 提供 | 必须由 `_meta.preempttrace.observation_seq` 提供 |
+| `--risk-policy read-only-hint` | 优先 inline `_meta`；否则按最近 `tools/list`：`readOnlyHint=true` 为 low，其余包括缺失注解均保守为 high | 优先 inline `_meta`；否则取最近一个先前 observation 的 seq；没有先前观察则拒绝 |
+
+`preempttrace/*` 是本项目约定的扩展命名空间，不是 MCP 官方标准控制方法。高风险确认必须引用最终 executed action ID。tools/call 的错误 response 仍拒绝，因为失败响应本身无法证明真实副作用是否已发生；取消的待处理调用映射为 cancelled，不计为 executed。
+
+### 转换审计报告
+
+`--conversion-report PATH` 写出确定性 JSON，包含 `mode`、`risk_policy`、输入 SHA-256、输出 converted/trace_sha256/event_count、kept/skipped/rejected 计数和每条消息的决策账本。每个 decision 包含 `line`、`t_ms`、`message_kind`、`method`、`request_id`、`action`、`reason` 和 `event_ids`；工具调用还记录风险与观察序号来源。
+
+成功转换时 `converted=true`。若某条消息被拒绝且指定了报告路径，CLI 仍退出 2，但写出 `converted=false` 且末条决策为 rejected 的报告。完整会话的核心事件 ID 按原始输入行号锚定，因此与先手工过滤再转换得到的 ID 不同；规则语义和 timing 可逐项等价。
+
+真实脱敏样例 `examples/adapters/mcp-full-session.jsonl` 含 12 条消息，完整模式结果为 kept=5、skipped=7、rejected=0。当前完整模式覆盖文档化标准生命周期子集，不代表已兼容所有 MCP 扩展或真实厂商日志。

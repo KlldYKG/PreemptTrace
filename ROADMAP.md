@@ -43,6 +43,14 @@
 - [x] 未审查用例差异、未审查计数和 approved/reviewer 结构校验
 - [x] 默认开发回归兼容及严格门禁确定性测试
 
+## 0.7（本轮增量）
+
+- [x] 完整 MCP 会话转换模式：显式处理 initialize、tools/list、resources/subscribe、标准通知与响应
+- [x] 每条输入消息生成 kept/skipped/rejected 决策及原因
+- [x] `--risk-policy read-only-hint` 显式策略：按工具注解推导风险，观察序号取最近先前观察
+- [x] 拒绝时仍可写出审计报告，未知方法和无法证明执行语义的错误继续拒绝
+- [x] 使用真实脱敏的 12 条 stdio 会话作为仓库回归样例，无需手工预过滤
+
 ## 下一阶段：真实轨迹适配
 
 1. 用真实桌面 Agent 和 MCP 产品日志校准并扩充参考适配器，保持核心模型中立。

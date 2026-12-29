@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "preempttrace"
-version = "0.6.0"
+version = "0.7.0"
 description = "Deterministic temporal contract checks and schedule-only counterfactual replay for streaming agents"
 readme = "README.md"
 requires-python = ">=3.11"
